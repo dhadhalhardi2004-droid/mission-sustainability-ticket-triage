@@ -1,0 +1,23 @@
+FROM node:22-alpine AS build
+WORKDIR /app
+ARG NEXT_PUBLIC_API_URL=http://localhost:4000/api
+ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
+COPY package.json package-lock.json ./
+COPY client/package.json ./client/package.json
+COPY server/package.json ./server/package.json
+RUN npm ci
+COPY client ./client
+RUN npm run build --workspace @mission-sustainability/client
+RUN npm prune --omit=dev
+
+FROM node:22-alpine AS runtime
+ENV NODE_ENV=production
+WORKDIR /app
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/package.json ./package.json
+COPY --from=build /app/client/package.json ./client/package.json
+COPY --from=build /app/client/next.config.ts ./client/next.config.ts
+COPY --from=build /app/client/.next ./client/.next
+WORKDIR /app/client
+EXPOSE 3000
+CMD ["../node_modules/.bin/next", "start", "-H", "0.0.0.0"]
