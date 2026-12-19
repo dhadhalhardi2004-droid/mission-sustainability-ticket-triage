@@ -1,10 +1,8 @@
-import { createRequire } from "node:module";
 import cors from "cors";
 import cookieParser from "cookie-parser";
 import express from "express";
-import type { RequestHandler } from "express";
 import { rateLimit } from "express-rate-limit";
-import type { HelmetOptions } from "helmet";
+import helmet from "helmet";
 import { env } from "./config/env.js";
 import { isTrustedClientOrigin } from "./config/trusted-origins.js";
 import { errorHandler } from "./middleware/error-handler.js";
@@ -17,8 +15,6 @@ import { docsRouter } from "./routes/docs.routes.js";
 import { customerRouter } from "./routes/customer.routes.js";
 
 export const app = express();
-type HelmetFactory = (options?: Readonly<HelmetOptions>) => RequestHandler;
-const helmet = createRequire(import.meta.url)("helmet") as HelmetFactory;
 
 export const API_RATE_LIMIT_RESPONSE = {
   error: { code: "RATE_LIMITED", message: "Too many requests. Please wait a moment and try again." },
