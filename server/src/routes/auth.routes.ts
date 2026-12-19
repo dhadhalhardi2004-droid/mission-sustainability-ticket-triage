@@ -1,5 +1,5 @@
 import { Router } from "express";
-import rateLimit from "express-rate-limit";
+import { rateLimit } from "express-rate-limit";
 import { login, logout, getCurrentUser, requestEmailOtp, verifyEmailOtp, authenticateGoogle, requestGoogleNonce } from "../controllers/auth.controller.js";
 import { LOGIN_RATE_LIMIT_MAX, LOGIN_RATE_LIMIT_WINDOW_MS } from "../constants/auth.js";
 import { authenticate } from "../middleware/authenticate.js";
