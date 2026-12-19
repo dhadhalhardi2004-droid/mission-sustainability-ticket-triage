@@ -1,8 +1,8 @@
 import cors from "cors";
 import cookieParser from "cookie-parser";
 import express from "express";
-import rateLimit from "express-rate-limit";
-import helmet from "helmet";
+import * as rateLimitModule from "express-rate-limit";
+import * as helmetModule from "helmet";
 import { env } from "./config/env.js";
 import { errorHandler } from "./middleware/error-handler.js";
 import { notFound } from "./middleware/not-found.js";
@@ -14,6 +14,8 @@ import { docsRouter } from "./routes/docs.routes.js";
 import { customerRouter } from "./routes/customer.routes.js";
 
 export const app = express();
+const rateLimit = rateLimitModule.default;
+const helmet = helmetModule.default;
 
 export const API_RATE_LIMIT_RESPONSE = {
   error: { code: "RATE_LIMITED", message: "Too many requests. Please wait a moment and try again." },
