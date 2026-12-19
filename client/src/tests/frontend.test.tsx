@@ -59,14 +59,11 @@ test("public form renders labeled customer fields and a clear submit action", ()
   assert.match(markup, /Send support request/);
 });
 
-test("homepage keeps public ticket submission available and links support staff to the common login", () => {
+test("homepage omits the contact support form and links support staff to the common login", () => {
   const markup = renderToStaticMarkup(<HomePage />);
   assert.match(markup, /class="public-login-button" href="\/login"/);
   assert.match(markup, /Support Team Login/);
-  assert.match(markup, /id="submit-ticket"/);
-  assert.match(markup, /Your name/);
-  assert.match(markup, /Email address/);
-  assert.match(markup, /Send support request/);
+  assert.doesNotMatch(markup, /Contact support|id="submit-ticket"|Send support request/);
 });
 
 test("public ticket API returns the generated ticket ID without requiring authentication", async () => {

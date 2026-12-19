@@ -1,9 +1,9 @@
 import cors from "cors";
 import express from "express";
 import type { RequestHandler } from "express";
-import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isTrustedClientOrigin } from "./config/trusted-origins.js";
+import { resolveCompiledAppCorePath } from "./utils/compiled-app-core-path.js";
 import { safeVercelInitializationError, type VercelInitializationStep } from "./utils/safe-initialization-error.js";
 
 const vercelApp = express();
@@ -20,18 +20,30 @@ vercelApp.get(["/", "/health", "/api/health", "/api/health/"], (_request, respon
   response.json(healthResponse);
 });
 
+type DatabaseInitializationStatus = "not_checked" | "unavailable" | "available";
+
+class VercelInitializationFailure extends Error {
+  constructor(readonly databaseStatus: DatabaseInitializationStatus) {
+    super("Vercel application initialization failed");
+    this.name = "VercelInitializationFailure";
+  }
+}
+
 let applicationPromise: Promise<RequestHandler> | undefined;
 
 function loadApplication(): Promise<RequestHandler> {
   if (!applicationPromise) {
     let initializationStep: VercelInitializationStep = "env_validation";
+    let databaseStatus: DatabaseInitializationStatus = "not_checked";
     applicationPromise = (async () => {
       // Keep configuration validation and database initialization out of module
       // startup so root health and CORS preflight remain available on Vercel.
       const { env } = await import("./config/env.js");
       initializationStep = "database_connection";
       const { connectToDatabase } = await import("./config/database.js");
+      databaseStatus = "unavailable";
       await connectToDatabase();
+      databaseStatus = "available";
 
       initializationStep = "admin_bootstrap";
       const { ensureInitialAdmin } = await import("./services/auth.service.js");
@@ -43,13 +55,13 @@ function loadApplication(): Promise<RequestHandler> {
       });
 
       initializationStep = "load_routes";
-      const compiledAppCore = pathToFileURL(resolve(process.cwd(), "dist/app-core.js")).href;
+      const compiledAppCore = pathToFileURL(resolveCompiledAppCorePath(process.cwd())).href;
       const { app } = await import(compiledAppCore);
       return app;
     })().catch((error: unknown) => {
       console.error("Vercel API initialization failed", safeVercelInitializationError(initializationStep, error));
       applicationPromise = undefined;
-      throw error;
+      throw new VercelInitializationFailure(databaseStatus);
     });
   }
   return applicationPromise;
@@ -58,9 +70,13 @@ function loadApplication(): Promise<RequestHandler> {
 vercelApp.use((request, response, next) => {
   void loadApplication()
     .then((application) => application(request, response, next))
-    .catch(() => {
+    .catch((error: unknown) => {
       if (request.path === "/api/health/ready") {
-        response.status(503).json({ status: "not_ready", dependencies: { database: "unavailable" } });
+        const databaseStatus = error instanceof VercelInitializationFailure ? error.databaseStatus : "unavailable";
+        response.status(503).json({
+          status: "not_ready",
+          dependencies: { database: databaseStatus, application: "unavailable" },
+        });
         return;
       }
       response.status(503).json({

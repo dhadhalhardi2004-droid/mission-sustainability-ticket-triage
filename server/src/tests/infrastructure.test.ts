@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { safeMongoConnectionError } from "../config/database.js";
 import { isTrustedClientOrigin } from "../config/trusted-origins.js";
 import { safeVercelInitializationError } from "../utils/safe-initialization-error.js";
+import { resolveCompiledAppCorePath } from "../utils/compiled-app-core-path.js";
 import { createReadinessHandler } from "../controllers/health.controller.js";
 import { API_RATE_LIMIT_RESPONSE, app, createApiRateLimiter } from "../app-core.js";
 import vercelApp from "../app.js";
@@ -105,6 +106,17 @@ test("Vercel entrypoint handles root and credentialed CORS preflight before load
     .expect(204);
   assert.equal(preflight.headers["access-control-allow-origin"], origin);
   assert.equal(preflight.headers["access-control-allow-credentials"], "true");
+});
+
+test("Vercel route loader resolves compiled app-core from server or monorepo project roots", () => {
+  assert.equal(
+    resolveCompiledAppCorePath("/var/task/server", (path) => path === "/var/task/server/dist/app-core.js"),
+    "/var/task/server/dist/app-core.js",
+  );
+  assert.equal(
+    resolveCompiledAppCorePath("/var/task", (path) => path === "/var/task/server/dist/app-core.js"),
+    "/var/task/server/dist/app-core.js",
+  );
 });
 
 test("readiness converts ping errors into safe 503 responses", async () => {
