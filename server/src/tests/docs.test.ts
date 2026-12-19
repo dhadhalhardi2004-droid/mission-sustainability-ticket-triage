@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import request from "supertest";
-import { app } from "../app.js";
+import { app } from "../app-core.js";
 
 test("OpenAPI document is reachable and describes every registered API operation", async () => {
   const response = await request(app).get("/api/docs/openapi.json").expect(200);

@@ -12,6 +12,7 @@ import { authService } from "@/services/auth-service";
 import { adminService } from "@/services/admin-service";
 import { ticketListPath, ticketService } from "@/services/ticket-service";
 import { ApiError, apiRequest } from "@/lib/api-client";
+import { normalizeApiBase } from "@/lib/api-base";
 import { canAccessRole, formatPercentage, postLoginPath, roleHomePath, validateCustomerTicket } from "@/lib/validation";
 import { createSubmissionGate } from "@/lib/submission-gate";
 import type { User } from "@/types/api";
@@ -40,6 +41,13 @@ test("public ticket validation accepts valid fields and rejects blanks, invalid 
   assert.equal(validateCustomerTicket({ ...validSubmission, customerName: "   " }).customerName, "Enter a name up to 120 characters.");
   assert.equal(validateCustomerTicket({ ...validSubmission, customerEmail: "invalid" }).customerEmail, "Enter a valid email address.");
   assert.ok(validateCustomerTicket({ ...validSubmission, message: "x".repeat(10001) }).message);
+});
+
+test("API base URL adds the backend API prefix when only an origin is configured", () => {
+  assert.equal(normalizeApiBase("https://api.example.test"), "https://api.example.test/api");
+  assert.equal(normalizeApiBase("https://api.example.test/"), "https://api.example.test/api");
+  assert.equal(normalizeApiBase("https://api.example.test/api/"), "https://api.example.test/api");
+  assert.equal(normalizeApiBase(undefined), "http://localhost:4000/api");
 });
 
 test("public form renders labeled customer fields and a clear submit action", () => {

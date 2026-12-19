@@ -4,8 +4,10 @@ import mongoose from "mongoose";
 import request from "supertest";
 import { test } from "node:test";
 import { safeMongoConnectionError } from "../config/database.js";
+import { isTrustedClientOrigin } from "../config/trusted-origins.js";
 import { createReadinessHandler } from "../controllers/health.controller.js";
-import { API_RATE_LIMIT_RESPONSE, createApiRateLimiter } from "../app.js";
+import { API_RATE_LIMIT_RESPONSE, app, createApiRateLimiter } from "../app-core.js";
+import vercelApp from "../app.js";
 import { TicketTriageRecoveryWorker } from "../services/ticket-triage-recovery.service.js";
 import type { TicketTriageRecoveryService } from "../services/ticket-triage-recovery.service.js";
 
@@ -51,6 +53,41 @@ test("readiness returns 200 only when the database probe is ready", async () => 
   const reconnecting = await request(app).get("/ready").expect(503);
   assert.deepEqual(reconnecting.body, { status: "not_ready", dependencies: { database: "unavailable" } });
   assert.doesNotMatch(JSON.stringify(reconnecting.body), /mongodb|password|credential|uri/i);
+});
+
+test("CORS allows the deployed frontend with credentials and answers API preflight without database access", async () => {
+  const origin = "https://mission-sustainability-ticket-triag-fawn.vercel.app";
+  assert.equal(isTrustedClientOrigin(origin), true);
+  assert.equal(isTrustedClientOrigin("https://attacker.invalid"), false);
+
+  const response = await request(app)
+    .options("/api/auth/otp/request")
+    .set("Origin", origin)
+    .set("Access-Control-Request-Method", "POST")
+    .set("Access-Control-Request-Headers", "content-type,x-csrf-token")
+    .expect(204);
+  assert.equal(response.headers["access-control-allow-origin"], origin);
+  assert.equal(response.headers["access-control-allow-credentials"], "true");
+  assert.match(response.headers["access-control-allow-methods"] ?? "", /POST/);
+});
+
+test("API root health endpoint responds without database initialization", async () => {
+  const response = await request(app).get("/").expect(200);
+  assert.deepEqual(response.body, { status: "ok", service: "mission-sustainability-api" });
+});
+
+test("Vercel entrypoint handles root and credentialed CORS preflight before loading application configuration", async () => {
+  const origin = "https://mission-sustainability-ticket-triag-fawn.vercel.app";
+  const root = await request(vercelApp).get("/").expect(200);
+  assert.deepEqual(root.body, { status: "ok", service: "mission-sustainability-api" });
+  const preflight = await request(vercelApp)
+    .options("/api/auth/otp/request")
+    .set("Origin", origin)
+    .set("Access-Control-Request-Method", "POST")
+    .set("Access-Control-Request-Headers", "content-type,x-csrf-token")
+    .expect(204);
+  assert.equal(preflight.headers["access-control-allow-origin"], origin);
+  assert.equal(preflight.headers["access-control-allow-credentials"], "true");
 });
 
 test("readiness converts ping errors into safe 503 responses", async () => {

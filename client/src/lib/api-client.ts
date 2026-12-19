@@ -1,11 +1,11 @@
+import { apiBase } from "./api-base";
+
 export class ApiError extends Error {
   constructor(message: string, public readonly status: number, public readonly code: string) {
     super(message);
     this.name = "ApiError";
   }
 }
-
-const apiBase = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api").replace(/\/$/, "");
 
 export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);

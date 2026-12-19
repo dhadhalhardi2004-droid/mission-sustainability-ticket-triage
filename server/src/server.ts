@@ -1,4 +1,4 @@
-import { app } from "./app.js";
+import { app } from "./app-core.js";
 import { closeDatabaseConnection, connectToDatabase, safeMongoConnectionError } from "./config/database.js";
 import { env } from "./config/env.js";
 import { MongooseUserRepository } from "./repositories/user.repository.js";

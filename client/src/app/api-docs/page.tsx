@@ -3,6 +3,7 @@
 import Link from "next/link";
 import Script from "next/script";
 import { useCallback, useState } from "react";
+import { apiBase } from "@/lib/api-base";
 
 interface SwaggerUiInstance { destroy(): void; }
 interface SwaggerUiFactory {
@@ -10,8 +11,6 @@ interface SwaggerUiFactory {
 }
 
 declare global { interface Window { SwaggerUIBundle?: SwaggerUiFactory; } }
-
-const apiBase = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api").replace(/\/$/, "");
 
 export default function ApiDocsPage() {
   const [ready, setReady] = useState(false);

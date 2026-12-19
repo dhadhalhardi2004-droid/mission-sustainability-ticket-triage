@@ -5,7 +5,7 @@ import mongoose from "mongoose";
 import jwt from "jsonwebtoken";
 import request from "supertest";
 import { MongoMemoryReplSet } from "mongodb-memory-server";
-import { app } from "../app.js";
+import { app } from "../app-core.js";
 import express from "express";
 import { env } from "../config/env.js";
 import { AUTH_AUDIENCE, AUTH_ISSUER } from "../constants/auth.js";

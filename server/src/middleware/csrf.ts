@@ -1,18 +1,9 @@
 import type { RequestHandler } from "express";
-import { env } from "../config/env.js";
+import { isTrustedClientOrigin } from "../config/trusted-origins.js";
 import { getCsrfCookieName, isValidCsrfToken } from "../utils/auth-cookies.js";
 
-function requestOriginIsTrusted(originHeader: string | undefined): boolean {
-  if (!originHeader) return false;
-  try {
-    return new URL(originHeader).origin === new URL(env.CLIENT_ORIGIN).origin;
-  } catch {
-    return false;
-  }
-}
-
 export const requireTrustedOrigin: RequestHandler = (request, response, next) => {
-  if (!requestOriginIsTrusted(request.get("origin"))) {
+  if (!isTrustedClientOrigin(request.get("origin"))) {
     response.status(403).json({ error: { code: "CSRF_REJECTED", message: "Request origin is not allowed" } });
     return;
   }
@@ -20,7 +11,7 @@ export const requireTrustedOrigin: RequestHandler = (request, response, next) =>
 };
 
 export const requireCsrfToken: RequestHandler = (request, response, next) => {
-  if (!requestOriginIsTrusted(request.get("origin"))) {
+  if (!isTrustedClientOrigin(request.get("origin"))) {
     response.status(403).json({ error: { code: "CSRF_REJECTED", message: "Request origin is not allowed" } });
     return;
   }
