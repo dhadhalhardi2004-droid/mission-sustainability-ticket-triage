@@ -11,13 +11,16 @@
     "dev:server": "npm run dev --workspace server",
     "build:client": "npm run build --workspace client",
     "build:server": "npm run build --workspace server",
+    "test:e2e": "node e2e/run.mjs",
     "typecheck:client": "npm run typecheck --workspace client",
     "typecheck:server": "npm run typecheck --workspace server",
     "typecheck:test": "npm run typecheck:test --workspace server",
+    "typecheck:e2e": "tsc --noEmit -p tsconfig.e2e.json",
     "test": "npm test --workspace server && npm test --workspace client",
-    "lint": "eslint client/src server/src --max-warnings=0"
+    "lint": "eslint client/src server/src e2e playwright.config.ts --max-warnings=0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "eslint": "^10.0.0",
     "typescript-eslint": "^8.35.0"
   }

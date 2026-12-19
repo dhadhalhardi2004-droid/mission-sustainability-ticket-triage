@@ -16,7 +16,7 @@ export class AuthService {
     const passwordHash = user?.passwordHash ?? DUMMY_PASSWORD_HASH;
     const passwordIsValid = await verifyPassword(password, passwordHash);
 
-    if (!user || !passwordIsValid || !user.isActive) {
+    if (!user || user.role !== "admin" || !passwordIsValid || !user.isActive) {
       throw new HttpError(401, "INVALID_CREDENTIALS", INVALID_CREDENTIALS);
     }
 

@@ -9,7 +9,7 @@ const agentService = new AgentService(new MongooseUserRepository());
 const objectIdPattern = /^[a-f\d]{24}$/i;
 
 export async function createAgent(request: Request, response: Response): Promise<void> {
-  const agent = await agentService.create(request.body as { name: string; email: string; password: string });
+  const agent = await agentService.create(request.body as { name: string; email: string });
   response.status(201).json({ data: { agent: toPublicUser(agent) } });
 }
 

@@ -1,9 +1,10 @@
 import type { TicketDocument } from "../models/ticket.model.js";
 import { TicketModel } from "../models/ticket.model.js";
 import type { TicketTriageOutcome } from "../services/ticket-triage.service.js";
-import type { ClientSession, FilterQuery } from "mongoose";
-import type { Classification, ITicket, ITriageRun, TicketPriority, TicketStatus } from "../types/domain.js";
+import { Types, type ClientSession } from "mongoose";
+import type { Classification, ITicket, ITriageRun, ITriageFailureAttempt, TicketPriority, TicketStatus, TriageFailureCategory } from "../types/domain.js";
 import { TICKET_PRIORITIES, TICKET_STATUSES } from "../constants/ticket.js";
+
 
 export interface TicketListQuery {
   page: number;
@@ -27,17 +28,24 @@ export interface TicketQueueStatistics {
 }
 
 export interface TicketRepository {
-  create(input: Pick<ITicket, "ticketId" | "customerName" | "customerEmail" | "subject" | "message">): Promise<TicketDocument>;
+  create(input: Pick<ITicket, "ticketId" | "customerName" | "customerEmail" | "subject" | "message"> & { customerUser?: Types.ObjectId }): Promise<TicketDocument>;
   findByTicketId(ticketId: string): Promise<TicketDocument | null>;
   findById(id: string): Promise<TicketDocument | null>;
-  saveInitialTriage(id: string, outcome: TicketTriageOutcome): Promise<TicketDocument | null>;
+  claimTriageTicket(options: { now: Date; leaseUntil: Date; leaseToken: string; id?: string; maxAttempts: number }): Promise<TicketDocument | null>;
+  failExhaustedTriageClaims(now: Date, maxAttempts: number): Promise<void>;
+  completeInitialTriage(id: string, leaseToken: string, outcome: TicketTriageOutcome): Promise<TicketDocument | null>;
+  failTriageClaim(id: string, leaseToken: string, failureCategory: TriageFailureCategory, retryAt: Date | null, failureAttempt?: ITriageFailureAttempt): Promise<TicketDocument | null>;
+  resetFailedTriage(id: string, now: Date): Promise<boolean>;
   list(query: TicketListQuery): Promise<TicketListResult>;
   statistics(): Promise<TicketQueueStatistics>;
   findPopulatedById(id: string): Promise<TicketDocument | null>;
   findByIdInSession(id: string, session: ClientSession): Promise<TicketDocument | null>;
   saveClassification(ticket: TicketDocument, classification: Classification, session: ClientSession): Promise<void>;
-  saveStatus(ticket: TicketDocument, status: TicketStatus): Promise<TicketDocument>;
+  setStatusInSession(id: string, expectedStatus: TicketStatus, status: TicketStatus, session: ClientSession): Promise<TicketDocument | null>;
   saveRetriage(id: string, outcome: TicketTriageOutcome): Promise<TicketDocument | null>;
+  recordRetriageFailure(id: string, failureAttempt: ITriageFailureAttempt): Promise<TicketDocument | null>;
+  listByCustomer(customerUser: string, customerEmail: string, page: number, limit: number): Promise<TicketListResult>;
+  findOwnedById(id: string, customerUser: string, customerEmail: string): Promise<TicketDocument | null>;
 }
 
 function escapeRegex(value: string): string {
@@ -45,7 +53,7 @@ function escapeRegex(value: string): string {
 }
 
 export class MongooseTicketRepository implements TicketRepository {
-  create(input: Pick<ITicket, "ticketId" | "customerName" | "customerEmail" | "subject" | "message">): Promise<TicketDocument> {
+  create(input: Pick<ITicket, "ticketId" | "customerName" | "customerEmail" | "subject" | "message"> & { customerUser?: Types.ObjectId }): Promise<TicketDocument> {
     return TicketModel.create(input);
   }
 
@@ -57,9 +65,37 @@ export class MongooseTicketRepository implements TicketRepository {
     return TicketModel.findById(id).exec();
   }
 
-  saveInitialTriage(id: string, outcome: TicketTriageOutcome): Promise<TicketDocument | null> {
+  claimTriageTicket(options: { now: Date; leaseUntil: Date; leaseToken: string; id?: string; maxAttempts: number }): Promise<TicketDocument | null> {
+    const eligibility = {
+      originalAiPrediction: null,
+      triageRecoveryAttempts: { $lt: options.maxAttempts },
+      $or: [
+        { triageStatus: "pending", $or: [{ triageRetryAt: { $lte: options.now } }, { triageRetryAt: { $exists: false } }, { triageRetryAt: null }] },
+        { triageStatus: "failed", triageRetryAt: { $lte: options.now } },
+        { triageStatus: "processing", triageLeaseUntil: { $lte: options.now } },
+      ],
+      ...(options.id ? { _id: new Types.ObjectId(options.id) } : {}),
+    };
+    return TicketModel.findOneAndUpdate(eligibility as never, {
+      $set: { triageStatus: "processing", triageLeaseToken: options.leaseToken, triageLeaseUntil: options.leaseUntil },
+      $inc: { triageRecoveryAttempts: 1 },
+    }, { returnDocument: "after", sort: { createdAt: 1 }, runValidators: true }).select("+triageLeaseToken").exec() as unknown as Promise<TicketDocument | null>;
+  }
+
+  async failExhaustedTriageClaims(now: Date, maxAttempts: number): Promise<void> {
+    await TicketModel.updateMany(
+      { originalAiPrediction: null, triageStatus: "processing", triageLeaseUntil: { $lte: now }, triageRecoveryAttempts: { $gte: maxAttempts } },
+      {
+        $set: { triageStatus: "failed", triageFailureCategory: "provider_error", triageRetryAt: null },
+        $unset: { triageLeaseToken: 1, triageLeaseUntil: 1 },
+      },
+      { runValidators: true },
+    ).exec();
+  }
+
+  completeInitialTriage(id: string, leaseToken: string, outcome: TicketTriageOutcome): Promise<TicketDocument | null> {
     return TicketModel.findOneAndUpdate(
-      { _id: id, originalAiPrediction: null },
+      { _id: id, triageStatus: "processing", triageLeaseToken: leaseToken, originalAiPrediction: null },
       {
         $set: {
           originalAiPrediction: outcome.classification,
@@ -67,10 +103,15 @@ export class MongooseTicketRepository implements TicketRepository {
           triageProvider: outcome.provider,
           triageStatus: outcome.status,
           triageDuration: outcome.durationMs,
+          triageModel: outcome.model,
+          triageFailureCategory: outcome.failureCategory,
           triagedAt: outcome.triagedAt,
+          triageRetryAt: null,
         },
+        $unset: { triageLeaseToken: 1, triageLeaseUntil: 1 },
         $push: {
           triageHistory: {
+            predictionId: outcome.predictionId,
             classification: outcome.classification,
             provider: outcome.provider,
             status: outcome.status,
@@ -79,16 +120,39 @@ export class MongooseTicketRepository implements TicketRepository {
             successfulAiAttempts: outcome.successfulAiAttempts,
             failedAiAttempts: outcome.failedAiAttempts,
             aiDurationMs: outcome.aiDurationMs,
+            model: outcome.model,
+            failureCategory: outcome.failureCategory,
             triagedAt: outcome.triagedAt,
           } satisfies ITriageRun,
         },
       },
-      { new: true, runValidators: true },
+      { returnDocument: "after", runValidators: true },
     ).exec();
   }
 
+  failTriageClaim(id: string, leaseToken: string, failureCategory: TriageFailureCategory, retryAt: Date | null, failureAttempt?: ITriageFailureAttempt): Promise<TicketDocument | null> {
+    return TicketModel.findOneAndUpdate(
+      { _id: id, triageStatus: "processing", triageLeaseToken: leaseToken, originalAiPrediction: null },
+      {
+        $set: { triageStatus: retryAt ? "pending" : "failed", triageFailureCategory: failureCategory, triageRetryAt: retryAt },
+        $unset: { triageLeaseToken: 1, triageLeaseUntil: 1 },
+        ...(failureAttempt ? { $push: { triageFailureHistory: failureAttempt } } : {}),
+      },
+      { returnDocument: "after", runValidators: true },
+    ).exec();
+  }
+
+  async resetFailedTriage(id: string, now: Date): Promise<boolean> {
+    const result = await TicketModel.updateOne(
+      { _id: id, originalAiPrediction: null, triageStatus: "failed" },
+      { $set: { triageStatus: "pending", triageRetryAt: now, triageRecoveryAttempts: 0, triageFailureCategory: null } },
+      { runValidators: true },
+    ).exec();
+    return result.modifiedCount === 1;
+  }
+
   async list(query: TicketListQuery): Promise<TicketListResult> {
-    const filter: FilterQuery<ITicket> = {};
+    const filter: Record<string, unknown> = {};
     if (query.category) filter["currentClassification.category"] = query.category;
     if (query.priority) filter["currentClassification.priority"] = query.priority;
     if (query.status) filter.status = query.status;
@@ -103,16 +167,16 @@ export class MongooseTicketRepository implements TicketRepository {
     }
     const sortDirection = query.sort === "asc" ? 1 : -1;
     const [tickets, total] = await Promise.all([
-      TicketModel.find(filter)
+      TicketModel.find(filter as never)
         .sort({ createdAt: sortDirection, _id: sortDirection })
         .skip((query.page - 1) * query.limit)
         .limit(query.limit)
-        .select("ticketId customerName customerEmail subject originalAiPrediction currentClassification triageProvider triageStatus triageDuration triagedAt triageHistory status assignedAgent createdAt updatedAt")
+        .select("ticketId customerName customerEmail subject originalAiPrediction currentClassification triageProvider triageStatus triageDuration triageModel triageFailureCategory triageFailureHistory triagedAt triageHistory status assignedAgent createdAt updatedAt")
         .populate({ path: "assignedAgent", select: "name email role" })
         .exec(),
-      TicketModel.countDocuments(filter).exec(),
+      TicketModel.countDocuments(filter as never).exec(),
     ]);
-    return { tickets, total };
+    return { tickets: tickets as TicketDocument[], total };
   }
 
   async statistics(): Promise<TicketQueueStatistics> {
@@ -142,9 +206,9 @@ export class MongooseTicketRepository implements TicketRepository {
 
   findPopulatedById(id: string): Promise<TicketDocument | null> {
     return TicketModel.findById(id)
-      .select("ticketId customerName customerEmail subject message originalAiPrediction currentClassification triageProvider triageStatus triageDuration triagedAt triageHistory status assignedAgent createdAt updatedAt")
+      .select("ticketId customerName customerEmail subject message originalAiPrediction currentClassification triageProvider triageStatus triageDuration triageModel triageFailureCategory triageFailureHistory triagedAt triageHistory status assignedAgent createdAt updatedAt")
       .populate({ path: "assignedAgent", select: "name email role" })
-      .exec();
+      .exec() as unknown as Promise<TicketDocument | null>;
   }
 
   findByIdInSession(id: string, session: ClientSession): Promise<TicketDocument | null> {
@@ -156,9 +220,12 @@ export class MongooseTicketRepository implements TicketRepository {
     await ticket.save({ session });
   }
 
-  saveStatus(ticket: TicketDocument, status: TicketStatus): Promise<TicketDocument> {
-    ticket.status = status;
-    return ticket.save();
+  setStatusInSession(id: string, expectedStatus: TicketStatus, status: TicketStatus, session: ClientSession): Promise<TicketDocument | null> {
+    return TicketModel.findOneAndUpdate(
+      { _id: id, status: expectedStatus },
+      { $set: { status } },
+      { returnDocument: "after", runValidators: true, session },
+    ).exec();
   }
 
   saveRetriage(id: string, outcome: TicketTriageOutcome): Promise<TicketDocument | null> {
@@ -168,10 +235,13 @@ export class MongooseTicketRepository implements TicketRepository {
         triageProvider: outcome.provider,
         triageStatus: outcome.status,
         triageDuration: outcome.durationMs,
+        triageModel: outcome.model,
+        triageFailureCategory: outcome.failureCategory,
         triagedAt: outcome.triagedAt,
       },
       $push: {
         triageHistory: {
+          predictionId: outcome.predictionId,
           classification: outcome.classification,
           provider: outcome.provider,
           status: outcome.status,
@@ -180,9 +250,41 @@ export class MongooseTicketRepository implements TicketRepository {
             successfulAiAttempts: outcome.successfulAiAttempts,
             failedAiAttempts: outcome.failedAiAttempts,
             aiDurationMs: outcome.aiDurationMs,
+            model: outcome.model,
+            failureCategory: outcome.failureCategory,
           triagedAt: outcome.triagedAt,
         },
       },
-    }, { new: true, runValidators: true }).exec();
+    }, { returnDocument: "after", runValidators: true }).exec();
+  }
+
+  recordRetriageFailure(id: string, failureAttempt: ITriageFailureAttempt): Promise<TicketDocument | null> {
+    return TicketModel.findByIdAndUpdate(id, {
+      $set: { triageStatus: "failed", triageFailureCategory: failureAttempt.failureCategory },
+      $push: { triageFailureHistory: failureAttempt },
+    }, { returnDocument: "after", runValidators: true }).exec();
+  }
+
+  async listByCustomer(customerUser: string, customerEmail: string, page: number, limit: number): Promise<TicketListResult> {
+    const filter = { $or: [{ customerUser: new Types.ObjectId(customerUser) }, { customerEmail: customerEmail.trim().toLowerCase() }] };
+    const [tickets, total] = await Promise.all([
+      TicketModel.find(filter)
+        .sort({ createdAt: -1, _id: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .select("ticketId subject message currentClassification status createdAt updatedAt")
+        .exec(),
+      TicketModel.countDocuments(filter).exec(),
+    ]);
+    return { tickets: tickets as TicketDocument[], total };
+  }
+
+  findOwnedById(id: string, customerUser: string, customerEmail: string): Promise<TicketDocument | null> {
+    return TicketModel.findOne({
+      _id: id,
+      $or: [{ customerUser }, { customerEmail: customerEmail.trim().toLowerCase() }],
+    })
+      .select("ticketId customerName customerEmail subject message currentClassification status createdAt updatedAt")
+      .exec();
   }
 }

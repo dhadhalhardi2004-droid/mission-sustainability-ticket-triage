@@ -1,14 +1,18 @@
 import { app } from "./app.js";
-import { closeDatabaseConnection, connectToDatabase } from "./config/database.js";
+import { closeDatabaseConnection, connectToDatabase, safeMongoConnectionError } from "./config/database.js";
 import { env } from "./config/env.js";
 import { MongooseUserRepository } from "./repositories/user.repository.js";
 import { ensureInitialAdmin } from "./services/auth.service.js";
+import { ticketService } from "./routes/ticket.routes.js";
+import { TicketTriageRecoveryWorker } from "./services/ticket-triage-recovery.service.js";
 import type { Server } from "node:http";
 
 let server: Server | undefined;
 let shutdownInProgress: Promise<void> | undefined;
+const triageRecoveryWorker = new TicketTriageRecoveryWorker(ticketService.triageRecovery);
 
 function closeHttpServer(httpServer: Server): Promise<void> {
+  if (!httpServer.listening) return Promise.resolve();
   return new Promise((resolve, reject) => {
     httpServer.close((error) => (error ? reject(error) : resolve()));
   });
@@ -19,15 +23,18 @@ function shutdown(signal: NodeJS.Signals): Promise<void> {
 
   shutdownInProgress = (async () => {
     console.info(`${signal} received; shutting down services`);
-    try {
-      if (server) await closeHttpServer(server);
-      await closeDatabaseConnection();
-    } catch (error) {
-      console.error("Graceful shutdown failed", {
-        message: error instanceof Error ? error.message : "Unknown shutdown error",
-      });
-      process.exitCode = 1;
-    }
+    let failed = false;
+    const close = async (label: string, operation: () => Promise<void>) => {
+      try { await operation(); }
+      catch (error) {
+        failed = true;
+        console.error(label, safeMongoConnectionError(error));
+      }
+    };
+    await close("Triage recovery worker shutdown failed", () => triageRecoveryWorker.stop());
+    if (server) await close("HTTP server shutdown failed", () => closeHttpServer(server!));
+    await close("Database shutdown failed", closeDatabaseConnection);
+    if (failed) process.exitCode = 1;
   })();
 
   return shutdownInProgress;
@@ -47,20 +54,22 @@ async function startServer(): Promise<void> {
     if (initialAdminCreated) console.info("Initial administrator account created");
     if (shutdownInProgress) return;
 
+    triageRecoveryWorker.start();
     server = app.listen(env.PORT, () => {
       console.info(`API listening on port ${env.PORT} (${env.NODE_ENV})`);
     });
     server.on("error", (error) => {
-      console.error("HTTP server failed", { message: error.message });
+      const safeCodes = new Set(["EADDRINUSE", "EACCES", "EADDRNOTAVAIL", "EMFILE", "ENFILE"]);
+      const code = "code" in error && typeof error.code === "string" && safeCodes.has(error.code) ? error.code : undefined;
+      console.error("HTTP server failed", code ? { code } : { category: "server_error" });
       process.exitCode = 1;
       void shutdown("SIGTERM");
     });
   } catch (error) {
-    console.error("API startup failed", {
-      message: error instanceof Error ? error.message : "Unknown startup error",
-    });
+    console.error("API startup failed", safeMongoConnectionError(error));
     process.exitCode = 1;
-    await closeDatabaseConnection();
+    try { await closeDatabaseConnection(); }
+    catch (closeError) { console.error("Database cleanup after startup failure failed", safeMongoConnectionError(closeError)); }
   }
 }
 

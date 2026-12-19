@@ -7,5 +7,6 @@ export interface TriageInput {
 
 export interface AiProvider {
   readonly name: Exclude<TriageProvider, "none" | "rule_based">;
+  readonly model?: string;
   classify(input: TriageInput): Promise<unknown>;
 }

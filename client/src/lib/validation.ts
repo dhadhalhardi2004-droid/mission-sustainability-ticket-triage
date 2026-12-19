@@ -23,6 +23,27 @@ export function canAccessRole(userRole: string | null, requiredRole: string): bo
   return requiredRole === "agent" ? userRole === "agent" || userRole === "admin" : userRole === requiredRole;
 }
 
+export function roleHomePath(role: string): string {
+  if (role === "admin") return "/admin";
+  if (role === "customer") return "/customer";
+  return "/agent";
+}
+
+export function postLoginPath(role: string, requestedPath: string | null): string {
+  if (!requestedPath || !requestedPath.startsWith("/") || requestedPath.startsWith("//") || requestedPath.includes("\\")) {
+    return roleHomePath(role);
+  }
+  const destination = requestedPath.split(/[?#]/, 1)[0];
+  const requiredRole = destination === "/admin" || destination.startsWith("/admin/")
+    ? "admin"
+    : destination === "/customer" || destination.startsWith("/customer/")
+      ? "customer"
+      : destination === "/agent" || destination.startsWith("/agent/") || destination === "/dashboard" || destination.startsWith("/dashboard/")
+        ? "agent"
+        : null;
+  return requiredRole && canAccessRole(role, requiredRole) ? requestedPath : roleHomePath(role);
+}
+
 export function formatPercentage(value: number, denominator: number): string {
   if (denominator === 0) return "Not measured";
   return `${Math.round(value * 100)}%`;

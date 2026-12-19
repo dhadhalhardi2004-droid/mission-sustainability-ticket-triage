@@ -26,7 +26,7 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
 
   if (!response.ok) {
     const errorPayload = payload as { error?: { message?: string; code?: string } };
-    if (response.status === 401 && path !== "/auth/login" && typeof window !== "undefined") {
+    if (response.status === 401 && !path.startsWith("/auth/") && typeof window !== "undefined") {
       window.dispatchEvent(new Event("mission:session-expired"));
     }
     throw new ApiError(

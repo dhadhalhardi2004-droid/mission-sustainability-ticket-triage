@@ -4,9 +4,11 @@ import type {
   TicketCorrection,
   TicketDetails,
   TicketListResponse,
+  TicketNote,
   TicketQueueStatistics,
   TicketSummary,
   TicketStatus,
+  TicketStatusHistoryEntry,
 } from "@/types/api";
 
 export interface TicketListFilters {
@@ -38,7 +40,14 @@ export const ticketService = {
     return apiRequest<TicketQueueStatistics>("/tickets/stats");
   },
   detail(id: string) {
-    return apiRequest<{ ticket: TicketDetails; corrections: TicketCorrection[] }>(`/tickets/${encodeURIComponent(id)}`);
+    return apiRequest<{ ticket: TicketDetails; corrections: TicketCorrection[]; notes: TicketNote[]; statusHistory: TicketStatusHistoryEntry[] }>(`/tickets/${encodeURIComponent(id)}`);
+  },
+  addNote(id: string, body: string, csrfToken: string) {
+    return apiRequest<{ note: TicketNote }>(`/tickets/${encodeURIComponent(id)}/notes`, {
+      method: "POST",
+      headers: { "X-CSRF-Token": csrfToken },
+      body: JSON.stringify({ body }),
+    });
   },
   correct(id: string, values: Partial<Classification>, csrfToken: string) {
     return apiRequest<{ ticket: TicketSummary; changed: boolean }>(`/tickets/${encodeURIComponent(id)}/classification`, {

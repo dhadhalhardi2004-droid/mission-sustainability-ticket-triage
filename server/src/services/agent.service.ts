@@ -1,12 +1,10 @@
 import type { UserDocument } from "../models/user.model.js";
 import type { UserRepository } from "../repositories/user.repository.js";
 import { HttpError } from "../utils/http-error.js";
-import { hashPassword } from "../utils/password.js";
 
 export interface CreateAgentInput {
   name: string;
   email: string;
-  password: string;
 }
 
 export class AgentService {
@@ -17,7 +15,6 @@ export class AgentService {
       return await this.users.create({
         name: input.name,
         email: input.email,
-        passwordHash: await hashPassword(input.password),
         role: "agent",
       });
     } catch (error) {

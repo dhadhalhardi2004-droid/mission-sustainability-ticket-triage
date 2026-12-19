@@ -1,10 +1,11 @@
-export type UserRole = "admin" | "agent";
+export type UserRole = "admin" | "agent" | "customer";
 export type TicketCategory = "billing" | "refund" | "delivery" | "account" | "technical" | "product_question" | "other";
 export type TicketPriority = "low" | "medium" | "high" | "urgent";
 export type TicketSentiment = "positive" | "neutral" | "negative" | "angry";
 export type TicketStatus = "triaged" | "in_progress" | "resolved";
-export type TriageProvider = "none" | "openai" | "rule_based";
+export type TriageProvider = "none" | "openai" | "gemini" | "rule_based";
 export type TriageStatus = "pending" | "processing" | "completed" | "fallback" | "failed";
+export type TriageFailureCategory = "configuration" | "authentication" | "rate_limit" | "timeout" | "network" | "invalid_response" | "provider_error";
 
 export interface User {
   id: string;
@@ -30,6 +31,8 @@ export interface TriageRun {
   successfulAiAttempts: number;
   failedAiAttempts: number;
   aiDurationMs: number | null;
+  model?: string | null;
+  failureCategory?: TriageFailureCategory | null;
   triagedAt: string;
 }
 
@@ -44,6 +47,9 @@ export interface TicketSummary {
   triageProvider: TriageProvider;
   triageStatus: TriageStatus;
   triageDuration: number | null;
+  triageModel?: string | null;
+  triageFailureCategory?: TriageFailureCategory | null;
+  triageRecoveryAttempts?: number;
   triagedAt: string | null;
   triageHistory: TriageRun[];
   status: TicketStatus;
@@ -54,6 +60,22 @@ export interface TicketSummary {
 
 export interface TicketDetails extends TicketSummary {
   message: string;
+}
+
+export interface TicketStatusHistoryEntry {
+  id: string;
+  actor: { id: string; name: string; email: string; role: Extract<UserRole, "admin" | "agent"> };
+  previousStatus: TicketStatus;
+  newStatus: TicketStatus;
+  source: "manual" | "system";
+  createdAt: string;
+}
+
+export interface TicketNote {
+  id: string;
+  body: string;
+  author: { id: string; name: string; role?: UserRole };
+  createdAt: string;
 }
 
 export interface TicketCorrection {
@@ -76,21 +98,26 @@ export interface TicketQueueStatistics {
 }
 
 export interface AnalyticsResponse {
+  aiConfiguration: { provider: string; configured: boolean };
   window: { period: AnalyticsPeriod; from: string | null; to: string; timeZone: "UTC" };
   tickets: {
     total: number;
     byCategory: Record<TicketCategory | "unclassified", number>;
     byPriority: Record<TicketPriority | "unclassified", number>;
+    bySentiment: Record<TicketSentiment | "unclassified", number>;
     byStatus: Record<TicketStatus, number>;
     createdOverTime: Array<{ date: string; count: number }>;
+    metricDefinitions: Record<string, string>;
   };
   aiPerformance: {
     totalTriageRuns: number;
     totalAiTriageAttempts: number;
     successfulAiTriageAttempts: number;
     failedAiTriageAttempts: number;
+    failedTriageOperations: number;
     fallbackTriageCount: number;
     aiUnavailabilityRate: number;
+    aiSuccessRate: number;
     fallbackRate: number;
     averageAiTriageDurationMs: number;
     aiDurationRunCount: number;
@@ -106,6 +133,11 @@ export interface AnalyticsResponse {
     reviewedTicketsWithPrediction: number;
     correctedReviewedTickets: number;
     correctionRate: number;
+    reviewedPredictionEvents: number;
+    correctedPredictionEvents: number;
+    comparableAiPredictionEvents: number;
+    accurateAiPredictionEvents: number;
+    unlinkedHistoricalReviewEvents: number;
     comparableAiReviewedTickets: number;
     accurateAiReviewedTickets: number;
     correctionBasedAccuracy: number;
@@ -117,5 +149,21 @@ export type AnalyticsPeriod = "7d" | "30d" | "90d" | "all";
 
 export interface AgentListResponse {
   agents: User[];
+  pagination: { page: number; limit: number; total: number; totalPages: number };
+}
+
+export interface CustomerTicket {
+  id: string;
+  ticketId: string;
+  subject: string;
+  message?: string;
+  currentClassification: Classification | null;
+  status: TicketStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CustomerTicketListResponse {
+  tickets: CustomerTicket[];
   pagination: { page: number; limit: number; total: number; totalPages: number };
 }

@@ -1,1 +1,1 @@
-export const USER_ROLES = ["admin", "agent"] as const;
+export const USER_ROLES = ["admin", "agent", "customer"] as const;

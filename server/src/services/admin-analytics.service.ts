@@ -1,9 +1,11 @@
 import {
   TICKET_CATEGORIES,
   TICKET_PRIORITIES,
+  TICKET_SENTIMENTS,
   TICKET_STATUSES,
 } from "../constants/ticket.js";
 import { AdminAnalyticsRepository, type AnalyticsRange } from "../repositories/admin-analytics.repository.js";
+import { env } from "../config/env.js";
 
 export type AnalyticsWindow = "7d" | "30d" | "90d" | "all";
 
@@ -38,10 +40,14 @@ export class AdminAnalyticsService {
     const totalTickets = tickets.totals[0]?.count ?? 0;
     const correctionEvents = corrections.events[0]?.count ?? 0;
     const ticketsWithHumanCorrections = corrections.tickets[0]?.count ?? 0;
-    const correctionDenominator = reviews.reviewedTicketsWithPrediction;
-    const accuracyDenominator = reviews.comparableAiReviewedTickets;
+    const correctionDenominator = reviews.reviewedPredictionEvents;
+    const accuracyDenominator = reviews.comparableAiPredictionEvents;
 
     return {
+      aiConfiguration: {
+        provider: env.AI_PROVIDER,
+        configured: (env.AI_PROVIDER === "openai" || env.AI_PROVIDER === "gemini") && Boolean(env.AI_API_KEY),
+      },
       window: {
         period: window,
         from: range.from,
@@ -52,19 +58,30 @@ export class AdminAnalyticsService {
         total: totalTickets,
         byCategory: distribution(TICKET_CATEGORIES, tickets.categories),
         byPriority: distribution(TICKET_PRIORITIES, tickets.priorities),
+        bySentiment: distribution(TICKET_SENTIMENTS, tickets.sentiments),
         byStatus: distribution(TICKET_STATUSES, tickets.statuses),
         createdOverTime: tickets.createdOverTime.map((row) => ({
           date: row._id instanceof Date ? row._id.toISOString() : String(row._id),
           count: row.count,
         })),
+        metricDefinitions: {
+          total: "Unique tickets created in the selected window, including pending and failed triage tickets.",
+          byCategory: "Current category for tickets created in the selected window; unclassified tickets are included explicitly.",
+          byPriority: "Current priority for tickets created in the selected window; unclassified tickets are included explicitly.",
+          bySentiment: "Current sentiment for tickets created in the selected window; unclassified tickets are included explicitly.",
+          byStatus: "Current workflow status for tickets created in the selected window, including tickets with pending or failed triage.",
+          createdOverTime: "Ticket creation count by UTC calendar day (or UTC month for all time), from inclusive and to exclusive.",
+        },
       },
       aiPerformance: {
         totalTriageRuns: triage.totalTriageRuns,
         totalAiTriageAttempts: triage.totalAiTriageAttempts,
         successfulAiTriageAttempts: triage.successfulAiTriageAttempts,
         failedAiTriageAttempts: triage.failedAiTriageAttempts,
+        failedTriageOperations: triage.failedTriageOperations,
         fallbackTriageCount: triage.fallbackTriageCount,
         aiUnavailabilityRate: ratio(triage.failedAiTriageAttempts, triage.totalAiTriageAttempts),
+        aiSuccessRate: ratio(triage.successfulAiTriageAttempts, triage.totalAiTriageAttempts),
         fallbackRate: ratio(triage.fallbackTriageCount, triage.totalTriageRuns),
         averageAiTriageDurationMs: ratio(triage.aiDurationTotal, triage.aiDurationRunCount),
         aiDurationRunCount: triage.aiDurationRunCount,
@@ -73,9 +90,12 @@ export class AdminAnalyticsService {
           totalAiTriageAttempts: "Individual provider requests; retries count as separate attempts.",
           successfulAiTriageAttempts: "Provider requests that returned a response accepted by server-side schema validation.",
           failedAiTriageAttempts: "Provider requests that errored or returned unusable structured output; retries are counted individually.",
+          failedTriageOperations: "Triage operations recorded in failure history that did not produce a triage result; these are not included in completed triage runs.",
+          aiSuccessRate: "Validated successful provider requests divided by all provider requests. Zero when no requests were recorded.",
           aiUnavailabilityRate: "Failed provider requests divided by all provider requests. Missing credentials before a request produce fallback but are not in this denominator.",
           fallbackRate: "Triage runs handled by deterministic rules divided by all recorded triage runs. This includes missing configuration and unusable provider responses.",
-          averageAiTriageDurationMs: "Average provider processing time for runs that made at least one provider request; excludes deterministic fallback-only runs.",
+          averageAiTriageDurationMs: "Average elapsed time spent awaiting and validating provider responses for runs that made at least one provider request. Retry backoff and deterministic fallback processing are excluded.",
+          aiDurationHistoricalLimitations: "Runs recorded before provider-only timing was introduced may include retry backoff or fallback processing after provider errors; analytics cannot separate those components for older records.",
           averageOverallTriageDurationMs: "Average elapsed duration across all recorded triage runs, including fallback runs.",
           historicalAttemptLimitations: "Triage histories created before request-level counters were introduced have no reconstructable retry counts; missing historical counters contribute zero attempts.",
         },
@@ -86,18 +106,29 @@ export class AdminAnalyticsService {
         correctedByCategory: distribution(TICKET_CATEGORIES, corrections.categories),
         correctedByPriority: distribution(TICKET_PRIORITIES, corrections.priorities),
         reviewedTickets: reviews.reviewedTickets,
-        reviewedTicketsWithPrediction: correctionDenominator,
+        reviewedTicketsWithPrediction: reviews.reviewedTicketsWithPrediction,
         correctedReviewedTickets: reviews.correctedReviewedTickets,
-        correctionRate: ratio(reviews.correctedReviewedTickets, correctionDenominator),
-        comparableAiReviewedTickets: accuracyDenominator,
+        correctionRate: ratio(reviews.correctedPredictionEvents, correctionDenominator),
+        reviewedPredictionEvents: correctionDenominator,
+        correctedPredictionEvents: reviews.correctedPredictionEvents,
+        comparableAiPredictionEvents: accuracyDenominator,
+        accurateAiPredictionEvents: reviews.accurateAiPredictionEvents,
+        unlinkedHistoricalReviewEvents: reviews.unlinkedHistoricalReviewEvents,
+        comparableAiReviewedTickets: reviews.comparableAiReviewedTickets,
         accurateAiReviewedTickets: reviews.accurateAiReviewedTickets,
-        correctionBasedAccuracy: ratio(reviews.accurateAiReviewedTickets, accuracyDenominator),
+        correctionBasedAccuracy: ratio(reviews.accurateAiPredictionEvents, accuracyDenominator),
         metricDefinitions: {
           ticketsWithHumanCorrections: "Distinct tickets with at least one TicketCorrection record in the selected period.",
-          correctionRate: "Distinct reviewed tickets whose latest recorded reviewed category, priority, or sentiment differs from the stored original prediction, divided by reviewed tickets with an original prediction. Summary wording is excluded.",
-          correctionBasedAccuracy: "Among tickets with a human review, an original provider-backed AI prediction, and a recorded first triage run: exact agreement on category, priority, and sentiment divided by comparable reviewed tickets. Summary wording is excluded. This is not accuracy across all tickets.",
+          correctionEvents: "Human correction records created in the selected review-event window; repeated corrections are separate events.",
+          correctionRate: "Unique linked prediction events explicitly marked as human corrections divided by unique linked prediction events reviewed in the selected window. A no-change review is not a correction. Summary wording is excluded.",
+          reviewedTicketsWithPrediction: "Distinct tickets with at least one review linked to an exact stored prediction event; legacy unlinked reviews are excluded.",
+          correctedReviewedTickets: "Distinct tickets with at least one linked prediction event explicitly marked as corrected in the selected review window.",
+          comparableAiReviewedTickets: "Distinct tickets with at least one linked provider-backed AI prediction event reviewed in the selected window.",
+          accurateAiReviewedTickets: "Distinct tickets with at least one linked provider-backed prediction event that exactly matches its latest review in the selected window.",
+          correctionBasedAccuracy: "Exact category, priority, and sentiment agreement between the latest review in the window and the exact linked provider-backed prediction event, divided by comparable linked prediction events. This is not accuracy across all tickets.",
+          unlinkedHistoricalReviewEvents: "Review events whose prediction reference is missing or no longer resolves to a stored triage run; excluded from event-based rates because their meaning cannot be inferred safely.",
           correctedByCategoryAndPriority: "Correction events grouped by the category and priority values recorded after the correction; a ticket corrected multiple times contributes multiple events.",
-          historicalReviewLimitations: "Review coverage begins when TicketReview events were introduced; older ticket corrections are counted as corrections but cannot establish whether an unchanged review occurred.",
+          historicalReviewLimitations: "Legacy reviews without prediction references are excluded from correction and agreement denominators and reported as unlinked. No historical prediction links are fabricated.",
         },
       },
     };

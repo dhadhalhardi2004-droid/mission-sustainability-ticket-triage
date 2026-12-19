@@ -16,7 +16,13 @@ export const errorHandler: ErrorRequestHandler = (error, _request, response, _ne
   response.status(statusCode >= 400 && statusCode < 600 ? statusCode : 500).json({
     error: {
       code: error instanceof HttpError ? error.code : statusCode === 400 ? "INVALID_REQUEST" : "INTERNAL_ERROR",
-      message: process.env.NODE_ENV === "production" && statusCode >= 500 ? "Internal server error" : message,
+      // HttpError messages are deliberately authored as safe public messages;
+      // unexpected errors remain generic in every environment.
+      message: error instanceof HttpError
+        ? error.message
+        : process.env.NODE_ENV === "production" && statusCode >= 500
+          ? "Internal server error"
+          : message,
     },
   });
 };

@@ -11,8 +11,10 @@ import { TicketService } from "../services/ticket.service.js";
 import { asyncHandler } from "../utils/async-handler.js";
 import { createTicketBodySchema } from "../validators/ticket.validator.js";
 
+export const ticketService = new TicketService(new MongooseTicketRepository());
+
 export function createTicketRouter(
-  ticketService = new TicketService(new MongooseTicketRepository()),
+  service = ticketService,
   limit = 5,
   managementService = new TicketManagementService(),
 ) {
@@ -23,12 +25,13 @@ export function createTicketRouter(
     standardHeaders: "draft-7",
     legacyHeaders: false,
     message: { error: { code: "RATE_LIMITED", message: "Too many ticket submissions. Please try again later." } },
-  }), validateBody(createTicketBodySchema), asyncHandler(createPublicTicketController(ticketService)));
+  }), validateBody(createTicketBodySchema), asyncHandler(createPublicTicketController(service)));
   router.use(authenticate, requireRole("admin", "agent"));
   const controller = createTicketManagementController(managementService);
   router.get("/", asyncHandler(controller.list));
   router.get("/stats", asyncHandler(controller.statistics));
   router.get("/:id", asyncHandler(controller.get));
+  router.post("/:id/notes", requireCsrfToken, asyncHandler(controller.addNote));
   router.patch("/:id/classification", requireCsrfToken, asyncHandler(controller.correct));
   router.patch("/:id/status", requireCsrfToken, asyncHandler(controller.updateStatus));
   router.post("/:id/retriage", requireCsrfToken, asyncHandler(controller.retriage));

@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/server.ts",
+    "reset:admin-password": "tsx src/scripts/reset-admin-password.ts",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit -p tsconfig.json",
@@ -18,9 +19,11 @@
     "dotenv": "^16.5.0",
     "express": "^5.1.0",
     "express-rate-limit": "^7.5.1",
+    "google-auth-library": "^11.4.1",
     "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.16.4",
+    "mongoose": "^9.13.6",
+    "nodemailer": "^10.6.7",
     "openai": "^6.0.0",
     "zod": "^4.6.7"
   },
@@ -30,8 +33,9 @@
     "@types/express": "^5.0.3",
     "@types/jsonwebtoken": "^9.0.10",
     "@types/node": "^22.15.30",
+    "@types/nodemailer": "^8.0.2",
     "@types/supertest": "^6.0.3",
-    "mongodb-memory-server": "^10.2.3",
+    "mongodb-memory-server": "^12.1.0",
     "supertest": "^7.1.4",
     "tsx": "^4.20.3",
     "typescript": "^5.8.3"

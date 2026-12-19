@@ -8,7 +8,7 @@ export const adminService = {
   agents(page = 1, limit = 20) {
     return apiRequest<AgentListResponse>(`/admin/agents?page=${page}&limit=${limit}`);
   },
-  createAgent(input: { name: string; email: string; password: string }, csrfToken: string) {
+  createAgent(input: { name: string; email: string }, csrfToken: string) {
     return apiRequest<{ agent: User }>("/admin/agents", {
       method: "POST",
       headers: { "X-CSRF-Token": csrfToken },

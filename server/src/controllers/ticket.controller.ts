@@ -2,6 +2,8 @@ import type { Request, Response } from "express";
 import type { Types } from "mongoose";
 import type { TicketDocument } from "../models/ticket.model.js";
 import type { TicketCorrectionDocument } from "../models/ticket-correction.model.js";
+import type { TicketNoteDocument } from "../models/ticket-note.model.js";
+import type { TicketStatusHistoryDocument } from "../models/ticket-status-history.model.js";
 import type { TicketManagementService } from "../services/ticket-management.service.js";
 import type { TicketService } from "../services/ticket.service.js";
 import { HttpError } from "../utils/http-error.js";
@@ -10,6 +12,7 @@ import {
   ticketIdParamsSchema,
   ticketListQuerySchema,
   ticketStatusBodySchema,
+  ticketNoteBodySchema,
 } from "../validators/ticket.validator.js";
 
 function parseTicketId(request: Request): string {
@@ -38,6 +41,9 @@ function ticketDto(ticket: TicketDocument, includeMessage = false) {
     triageProvider: ticket.triageProvider,
     triageStatus: ticket.triageStatus,
     triageDuration: ticket.triageDuration,
+    triageModel: ticket.triageModel ?? null,
+    triageFailureCategory: ticket.triageFailureCategory ?? null,
+    triageRecoveryAttempts: ticket.triageRecoveryAttempts,
     triagedAt: ticket.triagedAt,
     triageHistory: ticket.triageHistory,
     status: ticket.status,
@@ -56,12 +62,41 @@ function correctionDto(correction: TicketCorrectionDocument) {
   };
   return {
     id: correction._id.toString(),
+    predictionId: correction.predictionId ?? null,
     previousValues: correction.previousValues,
     correctedValues: correction.correctedValues,
     correctedBy: correctedBy.name
       ? { id: correctedBy._id.toString(), name: correctedBy.name, email: correctedBy.email, role: correctedBy.role }
       : { id: correctedBy.toString() },
     createdAt: correction.createdAt,
+  };
+}
+
+function noteDto(note: TicketNoteDocument, actingUser?: { id: string; name: string; role: string }) {
+  const author = note.author as unknown as { _id: Types.ObjectId; name: string; email: string; role: string };
+  return {
+    id: note._id.toString(),
+    body: note.body,
+    author: author.name
+      ? { id: author._id.toString(), name: author.name, role: author.role }
+      : actingUser ?? { id: author.toString(), name: "Support team", role: "agent" },
+    createdAt: note.createdAt,
+  };
+}
+
+function statusHistoryDto(record: TicketStatusHistoryDocument) {
+  return {
+    id: record._id.toString(),
+    actor: {
+      id: record.actorId.toString(),
+      name: record.actorName,
+      email: record.actorEmail,
+      role: record.actorRole,
+    },
+    previousStatus: record.previousStatus,
+    newStatus: record.newStatus,
+    source: record.source,
+    createdAt: record.createdAt,
   };
 }
 
@@ -94,8 +129,14 @@ export function createTicketManagementController(service: TicketManagementServic
       response.json({ data: await service.statistics() });
     },
     get: async (request: Request, response: Response): Promise<void> => {
-      const { ticket, corrections } = await service.get(parseTicketId(request));
-      response.json({ data: { ticket: ticketDto(ticket, true), corrections: corrections.map(correctionDto) } });
+      const { ticket, corrections, notes, statusHistory } = await service.get(parseTicketId(request));
+      response.json({ data: { ticket: ticketDto(ticket, true), corrections: corrections.map(correctionDto), notes: notes.map((note) => noteDto(note)), statusHistory: statusHistory.map(statusHistoryDto) } });
+    },
+    addNote: async (request: Request, response: Response): Promise<void> => {
+      const parsed = ticketNoteBodySchema.safeParse(request.body);
+      if (!parsed.success) throw new HttpError(400, "INVALID_NOTE", "The internal note is invalid");
+      const note = await service.addNote(parseTicketId(request), parsed.data.body, request.authUser!.id);
+      response.status(201).json({ data: { note: noteDto(note, request.authUser) } });
     },
     correct: async (request: Request, response: Response): Promise<void> => {
       const parsed = classificationCorrectionSchema.safeParse(request.body);
@@ -106,7 +147,7 @@ export function createTicketManagementController(service: TicketManagementServic
     updateStatus: async (request: Request, response: Response): Promise<void> => {
       const parsed = ticketStatusBodySchema.safeParse(request.body);
       if (!parsed.success) throw new HttpError(400, "INVALID_STATUS", "Ticket status is invalid");
-      const ticket = await service.updateStatus(parseTicketId(request), parsed.data.status);
+      const ticket = await service.updateStatus(parseTicketId(request), parsed.data.status, request.authUser);
       response.json({ data: { ticket: ticketDto(ticket) } });
     },
     retriage: async (request: Request, response: Response): Promise<void> => {

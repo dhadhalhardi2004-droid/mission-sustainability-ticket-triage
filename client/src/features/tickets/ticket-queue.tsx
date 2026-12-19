@@ -92,7 +92,7 @@ export function TicketQueue() {
               <table className="ticket-table">
                 <thead><tr><th>Ticket</th><th>Customer</th><th>Category</th><th>Priority</th><th>Sentiment</th><th>Status</th><th>Created</th><th><span className="sr-only">Open</span></th></tr></thead>
                 <tbody>{tickets.tickets.map((ticket) => <tr key={ticket.id}>
-                  <td><Link className="ticket-id-link" href={`/dashboard/tickets/${ticket.id}`}>{ticket.ticketId}</Link><span className="table-secondary">{ticket.subject}</span></td>
+                  <td><Link className="ticket-id-link" href={`/dashboard/tickets/${ticket.id}`}>{ticket.ticketId}</Link><span className="table-secondary">{ticket.subject}</span>{ticket.currentClassification && <span className="table-secondary triage-summary">Summary: {ticket.currentClassification.summary}</span>}<span className={`triage-source ${ticket.triageProvider === "rule_based" ? "triage-source-fallback" : ""}`}>{ticket.triageProvider === "rule_based" ? "Rule-based fallback" : ticket.triageProvider === "none" ? "Not triaged" : ticket.triageProvider === "gemini" ? "Gemini AI" : "OpenAI"}</span></td>
                   <td><strong className="customer-cell">{ticket.customerName}</strong><span className="table-secondary">{ticket.customerEmail}</span></td>
                   <td><span className="category-label">{ticket.currentClassification?.category.replaceAll("_", " ") ?? "Unclassified"}</span></td>
                   <td>{ticket.currentClassification && <PriorityBadge value={ticket.currentClassification.priority} />}</td>

@@ -6,11 +6,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ticketService } from "@/services/ticket-service";
 import { useAuth } from "@/features/auth/auth-context";
 import { useToast } from "@/components/layout/toast-provider";
-import type { Classification, TicketCategory, TicketDetails, TicketPriority, TicketSentiment, TicketStatus, TicketCorrection } from "@/types/api";
+import type { Classification, TicketCategory, TicketDetails, TicketPriority, TicketSentiment, TicketStatus, TicketCorrection, TicketNote, TicketStatusHistoryEntry } from "@/types/api";
 import { PageTitle } from "@/components/ui/page-title";
 import { Button } from "@/components/ui/button";
 import { EmptyState, InlineAlert, LoadingBlock } from "@/components/ui/feedback";
 import { PriorityBadge, SentimentBadge, StatusBadge } from "@/components/ui/status-badge";
+import { StatusHistory } from "@/components/tickets/status-history";
 
 const categories: TicketCategory[] = ["billing", "refund", "delivery", "account", "technical", "product_question", "other"];
 const priorities: TicketPriority[] = ["low", "medium", "high", "urgent"];
@@ -47,6 +48,9 @@ export function TicketDetail() {
   const { notify } = useToast();
   const [ticket, setTicket] = useState<TicketDetails | null>(null);
   const [corrections, setCorrections] = useState<TicketCorrection[]>([]);
+  const [notes, setNotes] = useState<TicketNote[]>([]);
+  const [statusHistory, setStatusHistory] = useState<TicketStatusHistoryEntry[]>([]);
+  const [noteDraft, setNoteDraft] = useState("");
   const [draft, setDraft] = useState<Classification | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
@@ -59,6 +63,8 @@ export function TicketDetail() {
       const result = await ticketService.detail(id);
       setTicket(result.ticket);
       setCorrections(result.corrections);
+      setNotes(result.notes);
+      setStatusHistory(result.statusHistory);
       setDraft(result.ticket.currentClassification);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Could not load this ticket.");
@@ -104,8 +110,8 @@ export function TicketDetail() {
             <div className="panel-heading"><div><h2>Classification</h2><p>Compare the original prediction with the current support assessment.</p></div>
               <Button variant="secondary" disabled={isSaving} onClick={() => { if (window.confirm("Run AI triage again? The original prediction and correction history will be preserved.")) void runMutation(() => ticketService.retriage(ticket.id, csrfToken ?? ""), "Triage completed and ticket refreshed."); }}>{isSaving ? "Updating…" : "↻ Re-run triage"}</Button>
             </div>
-            <div className="classification-comparison"><ClassificationCard title="Original AI prediction" value={ticket.originalAiPrediction} tone="muted" /><ClassificationCard title="Current classification" value={ticket.currentClassification} /></div>
-            <div className="triage-meta"><span>Latest provider <strong>{ticket.triageProvider.replaceAll("_", " ")}</strong></span><span>Triage status <strong>{ticket.triageStatus}</strong></span><span>Latest duration <strong>{ticket.triageDuration === null ? "—" : `${ticket.triageDuration} ms`}</strong></span></div>
+            <div className="classification-comparison"><ClassificationCard title={ticket.triageHistory[0]?.provider === "rule_based" ? "Original fallback prediction" : "Original AI prediction"} value={ticket.originalAiPrediction} tone="muted" /><ClassificationCard title="Current classification" value={ticket.currentClassification} /></div>
+            <div className="triage-meta"><span>Triage source <strong>{ticket.triageProvider === "rule_based" ? "Rule-based fallback" : ticket.triageProvider === "none" ? "Not triaged" : ticket.triageProvider === "gemini" ? "Gemini AI" : "OpenAI"}</strong></span>{ticket.triageModel && <span>Model <strong>{ticket.triageModel}</strong></span>}<span>Triage status <strong>{ticket.triageStatus}</strong></span><span>Recovery attempts <strong>{ticket.triageRecoveryAttempts ?? 0}</strong></span><span>Latest duration <strong>{ticket.triageDuration === null ? "—" : `${ticket.triageDuration} ms`}</strong></span>{ticket.triageFailureCategory && <span>Last failure <strong>{ticket.triageFailureCategory.replaceAll("_", " ")}</strong></span>}</div>
           </section>
           <section className="panel detail-panel">
             <div className="panel-heading"><div><h2>Correct classification</h2><p>Changes are saved to the human review history.</p></div></div>
@@ -129,10 +135,29 @@ export function TicketDetail() {
               void runMutation(() => ticketService.setStatus(ticket.id, nextStatus, csrfToken ?? ""), "Ticket status updated.");
             }}>{statuses.map((value) => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}</select></label>
           </section>
+          <section className="panel detail-panel">
+            <div className="panel-heading"><div><h2>Status history</h2><p>Recorded status changes and the staff member who made them.</p></div></div>
+            <StatusHistory entries={statusHistory} />
+          </section>
           <section className="panel detail-panel"><div className="panel-heading"><div><h2>Triage history</h2><p>Every recorded AI or fallback run</p></div></div>
-            {ticket.triageHistory.length ? <ol className="timeline">{[...ticket.triageHistory].reverse().map((run, index) => <li className="timeline-item" key={`${run.triagedAt}-${index}`}><span className={`timeline-marker ${run.provider === "rule_based" ? "timeline-marker-fallback" : ""}`} aria-hidden="true">{run.provider === "rule_based" ? "R" : "AI"}</span><div className="timeline-body"><div className="timeline-heading"><strong>{run.provider === "rule_based" ? "Rule-based fallback" : "AI triage"}</strong><time dateTime={run.triagedAt}>{formatDateTime(run.triagedAt)}</time></div><p>{run.classification.category.replaceAll("_", " ")} · {run.classification.priority} · {run.classification.sentiment}</p><small>{run.durationMs} ms overall · {run.aiAttempts} provider request{run.aiAttempts === 1 ? "" : "s"}</small></div></li>)}</ol> : <p className="muted-text">No triage runs recorded.</p>}
+            {ticket.triageHistory.length ? <ol className="timeline">{[...ticket.triageHistory].reverse().map((run, index) => <li className="timeline-item" key={`${run.triagedAt}-${index}`}><span className={`timeline-marker ${run.provider === "rule_based" ? "timeline-marker-fallback" : ""}`} aria-hidden="true">{run.provider === "rule_based" ? "R" : "AI"}</span><div className="timeline-body"><div className="timeline-heading"><strong>{run.provider === "rule_based" ? "Rule-based fallback" : "AI triage"}{run.model ? ` · ${run.model}` : ""}</strong><time dateTime={run.triagedAt}>{formatDateTime(run.triagedAt)}</time></div><p>{run.classification.category.replaceAll("_", " ")} · {run.classification.priority} · {run.classification.sentiment}</p><small>{run.durationMs} ms overall · {run.aiAttempts} provider request{run.aiAttempts === 1 ? "" : "s"}{run.failureCategory ? ` · fallback: ${run.failureCategory.replaceAll("_", " ")}` : ""}</small></div></li>)}</ol> : <p className="muted-text">No triage runs recorded.</p>}
           </section>
           <section className="panel detail-panel"><div className="panel-heading"><div><h2>Correction history</h2><p>Human classification changes</p></div></div><CorrectionTimeline corrections={corrections} /></section>
+          <section className="panel detail-panel">
+            <div className="panel-heading"><div><h2>Internal notes</h2><p>Visible to the support team only.</p></div></div>
+            {notes.length ? <ol className="internal-note-list">{notes.map((note) => <li className="internal-note" key={note.id}><div><strong>{note.author.name}</strong><time dateTime={note.createdAt}>{formatDateTime(note.createdAt)}</time></div><p>{note.body}</p></li>)}</ol> : <p className="muted-text internal-note-empty">No internal notes yet.</p>}
+            <form className="form-stack internal-note-form" onSubmit={(event) => {
+              event.preventDefault();
+              if (!noteDraft.trim() || !csrfToken) return;
+              void runMutation(async () => {
+                await ticketService.addNote(ticket.id, noteDraft.trim(), csrfToken);
+                setNoteDraft("");
+              }, "Internal note added.");
+            }}>
+              <label className="field"><span>Add a note</span><textarea rows={3} maxLength={2000} required value={noteDraft} onChange={(event) => setNoteDraft(event.target.value)} placeholder="Add context for another support team member…" /></label>
+              <div><Button type="submit" disabled={isSaving || !csrfToken || !noteDraft.trim()}>{isSaving ? "Saving…" : "Add internal note"}</Button></div>
+            </form>
+          </section>
         </aside>
       </div>
     </>

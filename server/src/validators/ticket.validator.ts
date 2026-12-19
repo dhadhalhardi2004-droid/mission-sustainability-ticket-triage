@@ -30,5 +30,6 @@ export const classificationCorrectionSchema = z.object({
 }).strict().refine((value) => Object.keys(value).length > 0, "At least one classification field is required");
 
 export const ticketStatusBodySchema = z.object({ status: z.enum(TICKET_STATUSES) }).strict();
+export const ticketNoteBodySchema = z.object({ body: z.string().trim().min(1).max(2000) }).strict();
 
 export type ClassificationCorrection = z.infer<typeof classificationCorrectionSchema>;

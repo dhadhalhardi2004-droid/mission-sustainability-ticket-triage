@@ -1,136 +1,134 @@
 # Mission Sustainability Ticket Triage
 
-A full-stack customer support ticket triage system. Customers can submit tickets without an account. Support staff use a role-protected dashboard to classify, update, and retriage tickets. An AI provider is used when configured; deterministic rule-based triage preserves tickets when it is unavailable.
+Mission Sustainability Ticket Triage is a support workflow for collecting customer issues, creating an initial classification, and helping support staff resolve tickets. It addresses the delay and inconsistency of manually reading and routing every incoming request. Customers can submit without an account; registered customers can track their own tickets.
 
-## Features
+## Features and roles
 
-- Public ticket intake with validation, rate limiting, generated ticket IDs, and AI/fallback triage.
-- Admin and support-agent login with bcrypt password hashes, short-lived JWTs in HTTP-only cookies, signed CSRF tokens, and backend RBAC.
-- Searchable, filterable, paginated ticket queue; status and classification changes preserve audit history.
-- Admin analytics from MongoDB aggregation, including explicit denominators for correction-based metrics.
-- Agent account management, OpenAPI contract, MongoDB replica-set local environment, and automated tests.
+- **Customer:** submit a public ticket or sign in to view and submit tickets belonging to the verified account.
+- **Agent:** work the searchable and paginated queue, review ticket details, change status, add internal notes, correct classifications, and retry failed triage.
+- **Admin:** use all staff ticket features, view analytics, and create, activate, or deactivate agents.
+- Every ticket has a generated ID, validated customer fields, status, and triage metadata. Staff identity and ticket ownership are enforced by the server.
 
-## User roles
+## Architecture
 
-- **Customer:** submits a ticket without an account and receives the generated ticket ID.
-- **Support agent:** signs in to search, filter, classify, update, and retriage tickets.
-- **Admin:** has staff access plus analytics and agent account management.
-
-Backend middleware enforces authorization; hiding a frontend link is not treated as a security boundary.
-
-## Stack and architecture
-
-- `client/`: Next.js App Router, React, TypeScript, Tailwind CSS.
-- `server/`: Express, TypeScript, Mongoose, Zod, bcryptjs, JWT, OpenAI provider abstraction.
-- MongoDB transactions are used for correction and review history, so use a replica set (including for tests and local development).
-- Controllers handle HTTP, services contain business rules, repositories persist data, models define schemas, and middleware enforces validation/authentication/authorization/CSRF.
+- `client/`: Next.js App Router, React, TypeScript, and Tailwind CSS.
+- `server/`: Express, TypeScript, Mongoose, Zod, JWT, bcryptjs, and provider integrations.
+- MongoDB stores users, tickets, prediction runs, corrections, reviews, status events, notes, and OTP/nonce challenges.
+- HTTP controllers call services; services apply business rules; repositories handle persistence. Middleware handles authentication, role checks, request validation, CSRF, and error responses.
+- MongoDB transactions require a replica set. The test suite uses an isolated in-memory replica set.
 
 ```text
-client/src/{app,components,features,hooks,lib,services,types,utils}
-server/src/{config,constants,controllers,docs,integrations, middleware,models,repositories,routes,services,tests,types,utils,validators}
+client/src/       pages, components, features, API client, and UI tests
+server/src/       routes, controllers, services, models, repositories, integrations, and tests
+e2e/              Playwright browser journeys and isolated test harness
 ```
 
-## Requirements
+## AI triage and history
+
+Gemini is the default provider, with `gemini-3.5-flash-lite` as its default model. Set `AI_PROVIDER=openai` to explicitly select OpenAI; the application does not silently switch providers. The selected provider's response is parsed and checked against the classification schema. Provider calls have a timeout and bounded attempts. If the selected provider is unavailable, misconfigured, or continues to return invalid output after retries, deterministic rule-based triage is used and labelled `rule_based`.
+
+Ticket text is treated as untrusted classification data. The prompt defines the classification task, provides customer fields as serialized content, and gives the model no tools or privileged application access. Valid prediction runs retain provider, model, attempt, timing, and result metadata. Re-triage adds a run without replacing the original prediction. A human correction/review is linked to the exact prediction run when the reference exists. Status changes are stored with server-derived actor, previous and new status, source, and timestamp. Historical records without event references are retained and excluded from event comparisons where the reference is required.
+
+The ticket recovery worker retries durable pending triage work using bounded recovery attempts and leases. Staff can request re-triage for failed tickets. Correction and status records are written with their ticket updates in MongoDB transactions.
+
+## Analytics definitions
+
+Analytics are admin-only and use UTC windows with an inclusive start and exclusive end. Ticket totals, category/priority/sentiment distributions, and creation trends use ticket creation time and current ticket values. AI run and attempt metrics use triage events; retries count as attempts, while re-triage runs are separate runs. AI unavailability rate is failed provider attempts divided by provider attempts. AI success rate is successful provider attempts divided by provider attempts. Fallback rate is fallback runs divided by recorded triage runs. Zero denominators produce zero-valued rates.
+
+Correction rate is unique prediction events marked as corrected divided by unique linked prediction events reviewed in the selected review-event window. A confirming review is not a correction. Reviews without a resolvable prediction reference are excluded from this rate and counted as unlinked historical reviews. Agreement metrics compare the review against the linked provider-backed prediction on category, priority, and sentiment; they describe the reviewed subset, not overall model accuracy.
+
+## Requirements and local setup
 
 - Node.js 22 or newer and npm.
-- MongoDB replica set, or Docker Compose (Docker Engine and Compose plugin).
-- Optional OpenAI API key for provider-backed triage. Without it, ticket intake uses rule-based fallback.
+- A MongoDB replica set, local or remotely accessible. Docker Compose configuration is provided but was not verified in this environment.
+- Optional Gemini or OpenAI credentials for live provider-backed triage. With no usable provider configuration, triage uses the documented fallback.
 
-## Local setup
+1. Install from the repository root:
 
-1. Install dependencies from the repository root: `npm ci`.
-2. Copy `.env.example` to `.env` and set a unique `JWT_SECRET` (at least 32 characters), `INITIAL_ADMIN_EMAIL`, and `INITIAL_ADMIN_PASSWORD` (at least 12 characters). The first admin is created once only when no admin exists. Restarting does not reset its password.
-3. Start MongoDB as a replica set. The provided Compose setup does this:
+   ```sh
+   npm ci
+   ```
+
+2. Copy the tracked placeholder files and set private local values:
+
+   ```sh
+   cp .env.example .env
+   cp client/.env.local.example client/.env.local
+   ```
+
+   Set a random `JWT_SECRET` of at least 32 characters in the root `.env`. To bootstrap the first admin, set both `INITIAL_ADMIN_EMAIL` and `INITIAL_ADMIN_PASSWORD`; the password must meet the configured minimum. Bootstrap runs only when no admin exists and does not reset an existing admin. Keep `.env` and `client/.env.local` private and untracked.
+
+3. Start MongoDB with replica-set support. For a local single-node replica set, initialize it once if required:
+
+   ```sh
+   mongosh --eval 'rs.initiate()'
+   ```
+
+   Or start the supplied Compose stack (Docker Engine/Compose required):
 
    ```sh
    docker compose up --build
    ```
 
-   The Compose file reads `.env`; copy `.env.example` first. The app is then available at `http://localhost:3000`, API at `http://localhost:4000/api`, and OpenAPI JSON at `http://localhost:4000/api/docs/openapi.json`.
+   Compose configuration and container behavior have not been verified here. The application is not deployed by this repository.
 
-   Sign in at `/login` with the bootstrap email and password you supplied in your private `.env` file. No demo password is committed. Create support agents from the admin page after signing in.
-
-4. For host-based development instead, ensure `.env` uses a replica-set URI (for example `mongodb://127.0.0.1:27017/mission_sustainability?replicaSet=rs0`), then run in separate terminals:
+4. For host development, use separate terminals from the repository root:
 
    ```sh
    npm run dev:server
    npm run dev:client
    ```
 
-   Initialize the local replica set once with `mongosh --eval 'rs.initiate()'` when needed. The API reads the root `.env` while its workspace script runs from `server/`.
+   The client defaults to `http://localhost:3000`; the API defaults to `http://localhost:4000/api`.
 
 ## Environment variables
 
-| Variable | Purpose |
+Variable names and placeholder values are maintained in [`.env.example`](.env.example) and [`client/.env.local.example`](client/.env.local.example). Main settings:
+
+| Names | Purpose |
 | --- | --- |
-| `NODE_ENV` | `development`, `test`, or `production`; production cookies are Secure and use `__Host-` names. |
-| `PORT` | Express listen port (default `4000`). |
-| `CLIENT_ORIGIN` | Exact allowed browser origin and trusted CSRF Origin. |
-| `NEXT_PUBLIC_API_URL` | Browser-visible API base URL. Contains no credentials. |
-| `MONGODB_URI` | MongoDB connection string; production must use TLS and a replica set. |
-| `MONGODB_SERVER_SELECTION_TIMEOUT_MS` | Mongo connection timeout. |
-| `JWT_SECRET` | Random secret of at least 32 characters; keep outside source control. |
-| `JWT_ACCESS_TOKEN_TTL_SECONDS` | Access cookie/JWT lifetime (60–86400 seconds). |
-| `COOKIE_SAME_SITE` | `strict`, `lax`, or `none`; `none` is allowed only with production Secure cookies. |
-| `INITIAL_ADMIN_NAME`, `INITIAL_ADMIN_EMAIL`, `INITIAL_ADMIN_PASSWORD` | Optional paired bootstrap credentials; required only for the first startup when no admin exists. |
-| `AI_PROVIDER` | Currently `openai`; unsupported values safely use fallback. |
-| `AI_API_KEY` | Server-only provider key. Never add it to `NEXT_PUBLIC_*`. |
-| `AI_MODEL` | Provider model name. Confirm it is enabled for the configured API project. |
-| `AI_TIMEOUT_MS`, `AI_MAX_ATTEMPTS` | Provider timeout and bounded attempt count. |
+| `NODE_ENV`, `PORT`, `CLIENT_ORIGIN` | Runtime mode, API port, and trusted browser origin. |
+| `MONGODB_URI`, `MONGODB_SERVER_SELECTION_TIMEOUT_MS` | MongoDB replica-set connection and connection timeout. |
+| `JWT_SECRET`, `JWT_ACCESS_TOKEN_TTL_SECONDS`, `COOKIE_SAME_SITE` | Signed session configuration and cookie policy. |
+| `INITIAL_ADMIN_NAME`, `INITIAL_ADMIN_EMAIL`, `INITIAL_ADMIN_PASSWORD` | Optional paired first-admin bootstrap values. |
+| `OTP_TTL_SECONDS`, `OTP_RESEND_COOLDOWN_SECONDS` | Email code lifetime and per-email resend cooldown. |
+| `GOOGLE_CLIENT_ID`, `NEXT_PUBLIC_GOOGLE_CLIENT_ID` | Google web client ID used for server verification and the browser sign-in control. The public-prefixed value is an identifier, not a secret. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | SMTP settings for OTP delivery. |
+| `AI_PROVIDER`, `AI_API_KEY`, `AI_MODEL`, `AI_TIMEOUT_MS`, `AI_MAX_ATTEMPTS` | Explicit provider selection, server-only provider key, optional model override, timeout, and bounded attempts. Defaults are Gemini and `gemini-3.5-flash-lite`. |
+| `NEXT_PUBLIC_API_URL` | Browser-visible API base URL; it must not contain credentials. |
 
-Never commit `.env`. The example values are placeholders, not credentials.
+See the example files for default values. Never put provider or SMTP secrets in a `NEXT_PUBLIC_*` variable or commit local environment files.
 
-## API and authentication
+## API and interactive documentation
 
-All API routes are under `/api`. The machine-readable OpenAPI 3.1 contract is `GET /api/docs/openapi.json`. The access cookie is HTTP-only; the CSRF cookie is readable by the browser and its signed value must be echoed in `X-CSRF-Token` for state-changing authenticated routes. Login and mutations also check the configured `Origin`.
+With the local services running:
 
-Main routes:
+- API base: `http://localhost:4000/api`
+- OpenAPI JSON: `http://localhost:4000/api/docs/openapi.json`
+- Swagger UI: `http://localhost:3000/api-docs`
 
-- `POST /auth/login`, `POST /auth/logout`, `GET /auth/me`
-- `POST /tickets` (public); `GET /tickets`, `GET /tickets/stats`, `GET /tickets/:id`, `PATCH /tickets/:id/classification`, `PATCH /tickets/:id/status`, `POST /tickets/:id/retriage` (staff)
-- `GET /admin/analytics`, `GET|POST /admin/agents`, `PATCH /admin/agents/:id/status` (admin)
-- `GET /health`
+The interactive UI loads Swagger UI assets from jsDelivr and therefore requires network access to that CDN. The OpenAPI JSON is served by the API itself. The API uses HTTP-only access cookies. State-changing authenticated calls require the signed CSRF cookie value in `X-CSRF-Token`; authentication and mutations also enforce the configured origin. See the OpenAPI contract for route roles, request schemas, response shapes, and error format.
 
-The API contract documents request/response schemas, cookies, CSRF requirements, query parameters, examples, and common errors.
+## Tests, checks, and production builds
 
-## Analytics definitions
-
-- AI unavailability rate = failed provider attempts / provider attempts, with retries counted individually.
-- Fallback rate = fallback triage runs / all recorded triage runs.
-- Correction rate = reviewed tickets changed from the original prediction / reviewed tickets with a prediction.
-- Correction-based accuracy = exact category, priority, and sentiment agreement for comparable reviewed, provider-backed tickets. This is a human-reviewed subset and does not estimate accuracy over all tickets. Summary wording is excluded.
-- Historical runs created before per-attempt counters or review records were introduced have documented coverage limitations in the analytics response.
-
-## Validation commands
+Run from the repository root:
 
 ```sh
-npm run typecheck:client
-npm run typecheck:server
-npm run typecheck:test
-npm run lint
 npm test
-npm run build:client
+npm run test:e2e
+npm run typecheck:server
+npm run typecheck:client
+npm run typecheck:test
+npm run typecheck:e2e
+npm run lint
 npm run build:server
+npm run build --workspace client -- --webpack
+npm audit
+git diff --check
 ```
 
-Server integration tests use an isolated in-memory MongoDB replica set and deterministic AI providers. Client tests cover validation, API behavior, and component behavior. For dependency vulnerabilities run `npm audit` from the repository root while connected to the npm registry.
+Server tests use MongoDB Memory Server in replica-set mode and mocked AI/email integrations. Client tests cover component and API-client behavior. The Playwright harness starts the actual client and server with a fresh in-memory replica set, synthetic data, and a local SMTP capture service; it expects Google Chrome at `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome` on this setup. Browser tests do not verify Gmail, hosted Google OAuth, or live AI provider calls. The verified production client build uses Next.js webpack mode; the default Turbopack build was blocked by this environment's local process/port restrictions.
 
-## Known limitations before deployment
+## Security and operational limitations
 
-- The current E2E suite does not automate browser journeys; browser E2E must be run after Playwright and browser binaries are available. Existing tests are server integration tests and client unit/API tests, not a substitute for browser E2E.
-- Express rate limiting uses its default in-memory store. For multiple server instances, configure a shared rate-limit store and a deliberate trusted-proxy policy before public launch.
-- Configure TLS termination, production MongoDB credentials/network allowlists/backups, secret management, log collection/retention, and an operations alert path in the deployment environment.
-- npm audit could not complete in the current restricted network environment; see `SECURITY_AUDIT.md` for the command output and registry verification blocker.
-- Compose and Dockerfiles are provided but could not be built or started in environments without Docker Engine.
-- AI provider-backed end-to-end operation requires a valid API key/model. Tests mock providers and never make paid calls.
-
-## Assignment feature map
-
-| Requirement area | Implementation |
-| --- | --- |
-| Public submission and AI triage/fallback | `client/src/features/tickets/public-ticket-form.tsx`, `server/src/services/ticket.service.ts`, `server/src/services/ticket-triage.service.ts` |
-| Authentication and RBAC | `server/src/routes`, `server/src/middleware`, `server/src/services/auth.service.ts` |
-| Ticket correction, status, re-triage history | `server/src/services/ticket-management.service.ts`, `server/src/models` |
-| Admin analytics and agent management | `server/src/services/admin-analytics.service.ts`, `server/src/services/agent.service.ts` |
-| Agent and admin dashboard | `client/src/features/tickets`, `client/src/features/analytics` |
-| API documentation and local replica set | `server/src/docs/openapi.ts`, `docker-compose.yml` |
+See [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md) for the source review and dependency audit. The last successful `npm audit` after dependency updates reported zero vulnerabilities; the Phase 7 recheck could not reach a fresh registry response. Live Gmail delivery, live Google OAuth, and live provider-backed triage have not been verified. Docker Compose was not built or run. The default rate limiter uses in-memory state and needs a shared store for a multi-instance deployment. Production deployment still requires HTTPS, production MongoDB access controls and backups, secrets management, monitoring, log retention, and an intentionally configured trusted-proxy policy. No deployment URL is configured.
