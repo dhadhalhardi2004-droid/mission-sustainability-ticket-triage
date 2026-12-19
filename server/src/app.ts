@@ -1,6 +1,8 @@
 import cors from "cors";
 import express from "express";
 import type { RequestHandler } from "express";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { isTrustedClientOrigin } from "./config/trusted-origins.js";
 import { safeVercelInitializationError, type VercelInitializationStep } from "./utils/safe-initialization-error.js";
 
@@ -41,7 +43,8 @@ function loadApplication(): Promise<RequestHandler> {
       });
 
       initializationStep = "load_routes";
-      const { app } = await import("./app-core.js");
+      const compiledAppCore = pathToFileURL(resolve(process.cwd(), "dist/app-core.js")).href;
+      const { app } = await import(compiledAppCore);
       return app;
     })().catch((error: unknown) => {
       console.error("Vercel API initialization failed", safeVercelInitializationError(initializationStep, error));
