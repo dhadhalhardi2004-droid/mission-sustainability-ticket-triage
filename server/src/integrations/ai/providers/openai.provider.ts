@@ -1,4 +1,4 @@
-import OpenAI from "openai";
+import { OpenAI } from "openai";
 import { TICKET_CATEGORIES, TICKET_PRIORITIES, TICKET_SENTIMENTS } from "../../../constants/ticket.js";
 import { AiProviderError } from "../ai-provider.error.js";
 import type { AiProvider, TriageInput } from "../ai-provider.interface.js";
