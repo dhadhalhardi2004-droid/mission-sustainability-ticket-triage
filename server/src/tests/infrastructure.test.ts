@@ -5,6 +5,7 @@ import request from "supertest";
 import { test } from "node:test";
 import { safeMongoConnectionError } from "../config/database.js";
 import { isTrustedClientOrigin } from "../config/trusted-origins.js";
+import { safeVercelInitializationError } from "../utils/safe-initialization-error.js";
 import { createReadinessHandler } from "../controllers/health.controller.js";
 import { API_RATE_LIMIT_RESPONSE, app, createApiRateLimiter } from "../app-core.js";
 import vercelApp from "../app.js";
@@ -35,6 +36,22 @@ test("Mongo connection error logs contain only safe type, category, and whitelis
   }
   assert.equal(logged.length, 1);
   assert.doesNotMatch(JSON.stringify(logged), /super-secret|mongodb:\/\/|db\.example/);
+});
+
+test("Vercel initialization diagnostics include the failing step and safe details without secrets", () => {
+  const diagnostic = safeVercelInitializationError("admin_bootstrap", Object.assign(
+    new Error("No administrator exists. Configure INITIAL_ADMIN_EMAIL and INITIAL_ADMIN_PASSWORD. mongodb://user:db-password@cluster.invalid/app?token=query-token contact admin@example.test Authorization: Bearer access-token"),
+    { code: "ERR_MODULE_NOT_FOUND" },
+  ));
+  assert.equal(diagnostic.step, "admin_bootstrap");
+  assert.equal(diagnostic.errorName, "Error");
+  assert.equal(diagnostic.errorCode, "ERR_MODULE_NOT_FOUND");
+  assert.deepEqual(diagnostic.missingEnvironmentVariables, ["INITIAL_ADMIN_EMAIL", "INITIAL_ADMIN_PASSWORD"]);
+  assert.match(diagnostic.message, /No administrator exists/);
+  assert.doesNotMatch(diagnostic.message, /db-password|query-token|admin@example\.test|access-token/);
+
+  const validation = safeVercelInitializationError("env_validation", new Error("Invalid environment configuration for: COOKIE_SAME_SITE"));
+  assert.deepEqual(validation.environmentVariables, ["COOKIE_SAME_SITE"]);
 });
 
 test("readiness returns 200 only when the database probe is ready", async () => {

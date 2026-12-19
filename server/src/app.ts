@@ -2,6 +2,7 @@ import cors from "cors";
 import express from "express";
 import type { RequestHandler } from "express";
 import { isTrustedClientOrigin } from "./config/trusted-origins.js";
+import { safeVercelInitializationError, type VercelInitializationStep } from "./utils/safe-initialization-error.js";
 
 const vercelApp = express();
 const corsOptions: Parameters<typeof cors>[0] = {
@@ -21,13 +22,16 @@ let applicationPromise: Promise<RequestHandler> | undefined;
 
 function loadApplication(): Promise<RequestHandler> {
   if (!applicationPromise) {
+    let initializationStep: VercelInitializationStep = "env_validation";
     applicationPromise = (async () => {
       // Keep configuration validation and database initialization out of module
       // startup so root health and CORS preflight remain available on Vercel.
       const { env } = await import("./config/env.js");
+      initializationStep = "database_connection";
       const { connectToDatabase } = await import("./config/database.js");
       await connectToDatabase();
 
+      initializationStep = "admin_bootstrap";
       const { ensureInitialAdmin } = await import("./services/auth.service.js");
       const { MongooseUserRepository } = await import("./repositories/user.repository.js");
       await ensureInitialAdmin(new MongooseUserRepository(), {
@@ -36,9 +40,11 @@ function loadApplication(): Promise<RequestHandler> {
         password: env.INITIAL_ADMIN_PASSWORD,
       });
 
+      initializationStep = "load_routes";
       const { app } = await import("./app-core.js");
       return app;
     })().catch((error: unknown) => {
+      console.error("Vercel API initialization failed", safeVercelInitializationError(initializationStep, error));
       applicationPromise = undefined;
       throw error;
     });
@@ -50,7 +56,6 @@ vercelApp.use((request, response, next) => {
   void loadApplication()
     .then((application) => application(request, response, next))
     .catch(() => {
-      console.error("Vercel API initialization failed", { category: "configuration_or_dependency" });
       if (request.path === "/api/health/ready") {
         response.status(503).json({ status: "not_ready", dependencies: { database: "unavailable" } });
         return;
